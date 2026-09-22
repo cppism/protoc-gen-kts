@@ -396,7 +396,7 @@ private:
             case FieldDescriptor::Type::TYPE_STRING:
                 return "String";
             case FieldDescriptor::Type::TYPE_MESSAGE:
-                return descriptor->message_type()->name();
+                return descriptor->message_type()->full_name();
             case FieldDescriptor::Type::TYPE_BYTES:
                 return "ByteArray";
             case FieldDescriptor::Type::TYPE_ENUM:
@@ -469,7 +469,7 @@ private:
                 printer.PrintRaw("\"\"");
                 break;
             case FieldDescriptor::Type::TYPE_MESSAGE:
-                printer.PrintRaw(descriptor->message_type()->name());
+                printer.PrintRaw(descriptor->message_type()->full_name());
                 printer.PrintRaw("()");
                 break;
             case FieldDescriptor::Type::TYPE_BYTES:

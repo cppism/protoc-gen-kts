@@ -1,0 +1,13 @@
+edition = "2024";
+package kts.oneof;
+
+message Container {
+  message Inside {}
+
+  oneof value {
+    Inside inside = 1;
+    Outside outside = 2;
+  }
+}
+
+message Outside {}
