@@ -86,7 +86,7 @@ public:
     }
 
     Edition GetMaximumEdition() const override {
-        return Edition::EDITION_2024;
+        return Edition::EDITION_2026;
     }
 
     bool Generate(const FileDescriptor *fileDescriptor, const std::string & /*parameter*/,
@@ -115,21 +115,23 @@ private:
                 delegate(printer, item);
     }
 
+    static void print(Printer &printer, const auto &options) {
+        if (options.deprecated())
+            printer.PrintRaw("@Deprecated(\"Deprecated in proto\") ");
+    }
+
     static void print(const FileDescriptor *descriptor, GeneratorContext *generatorContext) {
         const std::string filename(std::string(descriptor->name()) + ".kt");
         const std::unique_ptr<ZeroCopyOutputStream> stream(generatorContext->Open(filename));
         Printer printer(stream.get());
 
+        printer.Print("@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)\n");
         if (!descriptor->package().empty())
             printer.Print("package $package$\n", "package", descriptor->package());
 
-        printer.PrintRaw(
+        printer.Print(
             "import kotlinx.serialization.Serializable\n"
             "import kotlinx.serialization.protobuf.*\n"
-        );
-
-        print<FileDescriptor, FileDescriptor>(
-            printer, descriptor, printImport, &FileDescriptor::dependency, &FileDescriptor::dependency_count
         );
         print<FileDescriptor, EnumDescriptor>(
             printer, descriptor, printEnum, &FileDescriptor::enum_type, &FileDescriptor::enum_type_count
@@ -142,12 +144,8 @@ private:
         );
     }
 
-    static void printImport(Printer &printer, const FileDescriptor *descriptor) {
-        if (!descriptor->package().empty())
-            printer.Print("import $package$.*\n", "package", descriptor->package());
-    }
-
     static void printEnum(Printer &printer, const EnumDescriptor *descriptor) {
+        print(printer, descriptor->options());
         printer.Print("@Serializable enum class $class$ (\n",
                       "class", descriptor->name());
         printer.Indent();
@@ -165,27 +163,26 @@ private:
     }
 
     static void printEnumValue(Printer &printer, const EnumValueDescriptor *descriptor) {
+        print(printer, descriptor->options());
         printer.PrintRaw(descriptor->name());
         printer.Print("($number$),\n", "number", std::to_string(descriptor->number()));
     }
 
     static void printMessage(Printer &printer, const Descriptor *descriptor) {
+        print(printer, descriptor->options());
         printer.PrintRaw("@Serializable ");
         printer.PrintRaw(descriptor->field_count() == 0 ? "class " : "data class ");
         printer.Print("$class$(\n", "class", descriptor->name());
 
         printer.Indent();
-        std::vector<const OneofDescriptor *> oneOfDescriptors;
         for (int i(0); i < descriptor->field_count(); ++i) {
             const FieldDescriptor *fieldDescriptor(descriptor->field(i));
-            if (const OneofDescriptor *oneOfDescriptor(fieldDescriptor->containing_oneof()); oneOfDescriptor) {
-                printer.Print(
-                    "@ProtoOneOf val $name$: $class$? = null,\n",
-                    "name", toCamelCase(oneOfDescriptor->name()), "class", getOneOfName(oneOfDescriptor->name()),
-                    "field", toPascalCase(fieldDescriptor->camelcase_name())
-                );
-                oneOfDescriptors.push_back(oneOfDescriptor);
+            if (const OneofDescriptor *oneOfDescriptor(fieldDescriptor->containing_oneof());
+                oneOfDescriptor != nullptr) {
+                printOneOfField(printer, oneOfDescriptor);
                 i += oneOfDescriptor->field_count() - 1;
+            } else if (fieldDescriptor->enum_type() != nullptr) {
+                printEnumField(printer, fieldDescriptor);
             } else {
                 printField(printer, fieldDescriptor);
             }
@@ -204,9 +201,9 @@ private:
         print<Descriptor, FieldDescriptor>(
             printer, descriptor, printExtension, &Descriptor::extension, &Descriptor::extension_count
         );
-        for (int i(0); i < descriptor->field_count(); ++i)
-            if (const OneofDescriptor *oneOfDescriptor(descriptor->field(i)->containing_oneof()); oneOfDescriptor)
-                i += printOneOfType(printer, oneOfDescriptor) - 1;
+        print<Descriptor, OneofDescriptor>(
+            printer, descriptor, printOneOf, &Descriptor::oneof_decl, &Descriptor::oneof_decl_count
+        );
 
         printEqualsFunction(printer, descriptor);
         printHashCodeFunction(printer, descriptor);
@@ -220,8 +217,8 @@ private:
         printer.Print(
             "if (this === other) return true\n"
             "if (javaClass != other?.javaClass) return false\n"
-            "other as $name$\n", "name", descriptor->name()
         );
+        printer.Print("other as $name$\n", "name", descriptor->name());
         printer.PrintRaw("return ");
         if (descriptor->field_count() == 0) {
             printer.PrintRaw("true");
@@ -248,16 +245,16 @@ private:
             printer.Print("return 0\n");
         } else {
             const bool hasMultipleFields(descriptor->field_count() > 1);
-            printer.PrintRaw(hasMultipleFields ? "var result = " : "return ");
+            printer.PrintRaw(hasMultipleFields ? "var hashCode = " : "return ");
             printFunctionBody(
-                printer, descriptor, "result = 31 * result + ", "$field$.$func$()\n",
+                printer, descriptor, "hashCode = 31 * hashCode + ", "$field$.$func$()\n",
                 "($field$?.$func$() ?: 0)\n",
                 [](const FieldDescriptor::Type fieldType) -> std::string_view {
                     return fieldType == FieldDescriptor::TYPE_BYTES ? "contentHashCode" : "hashCode";
                 }
             );
             if (hasMultipleFields)
-                printer.Print("return result\n");
+                printer.Print("return hashCode\n");
         }
         printer.Outdent();
         printer.Print("}\n");
@@ -272,11 +269,10 @@ private:
             if (i != 0)
                 printer.Print(linePrefix);
             const FieldDescriptor *fieldDescriptor(descriptor->field(i));
-            bool isNullable(false);
+            const bool isNullable(fieldDescriptor->enum_type() == nullptr);
             std::string fieldName(fieldDescriptor->camelcase_name());
             std::string_view functionName(getFunctionName(fieldDescriptor->type()));
             if (const OneofDescriptor *oneOfDescriptor(fieldDescriptor->containing_oneof()); oneOfDescriptor) {
-                isNullable = true;
                 fieldName = toCamelCase(oneOfDescriptor->name());
                 functionName = getFunctionName(FieldDescriptor::TYPE_MESSAGE);
                 i += oneOfDescriptor->field_count() - 1;
@@ -289,22 +285,21 @@ private:
         }
     }
 
-    static int printOneOfType(Printer &printer, const OneofDescriptor *descriptor) {
+    static void printOneOf(Printer &printer, const OneofDescriptor *descriptor) {
         const std::string typeName(getOneOfName(descriptor->name()));
         printer.Print("@Serializable sealed interface $name$ {\n", "name", typeName);
         printer.Indent();
         for (int i(0); i < descriptor->field_count(); ++i) {
             const FieldDescriptor *fieldDescriptor(descriptor->field(i));
-            printer.Print("@Serializable data class $name$ (\n", "name",
+            printer.Print("@Serializable data class $name$(\n", "name",
                           toPascalCase(fieldDescriptor->camelcase_name()));
             printer.Indent();
-            printField(printer, fieldDescriptor, "value");
+            printField(printer, fieldDescriptor, false, false);
             printer.Outdent();
             printer.Print(") : $type$\n", "type", typeName);
         }
         printer.Outdent();
         printer.Print("}\n");
-        return descriptor->field_count();
     }
 
     static void printExtension(Printer &printer, const FieldDescriptor *descriptor) {
@@ -319,34 +314,47 @@ private:
             "property", descriptor->camelcase_name()
         );
         printFieldType(printer, descriptor);
-        printer.Print("\n");
+        printer.Print("?\n");
         printer.Indent();
-        printer.PrintRaw("get() = ");
-        printDefaultValue(printer, descriptor);
+        printer.PrintRaw("get()");
+        printDefaultValue(printer, descriptor, true);
         printer.Print("\nset(_) {}\n");
         printer.Outdent();
     }
 
-    static void printField(Printer &printer, const FieldDescriptor *descriptor) {
-        printField(printer, descriptor, descriptor->camelcase_name());
+    static void printOneOfField(Printer &printer, const OneofDescriptor *descriptor) {
+        printer.Print(
+            "@ProtoOneOf val $name$: $class$? = null",
+            "name", toCamelCase(descriptor->name()), "class", getOneOfName(descriptor->name())
+        );
+        printer.Print(",\n");
     }
 
-    static void printField(Printer &printer, const FieldDescriptor *descriptor, const std::string_view fieldName) {
+    static void printEnumField(Printer &printer, const FieldDescriptor *descriptor) {
+        printField(printer, descriptor, false, true);
+    }
+
+    static void printField(Printer &printer, const FieldDescriptor *descriptor) {
+        printField(printer, descriptor, true, true);
+    }
+
+    static void printField(Printer &printer, const FieldDescriptor *descriptor, const bool isNullable,
+                           const bool assignDefaultValue) {
+        print(printer, descriptor->options());
         printer.Print("@ProtoNumber($number$) ", "number", std::to_string(descriptor->number()));
         printTypeAnnotation(printer, descriptor);
-        printer.Print("val $name$: ", "name", fieldName);
+        printer.Print("val $name$: ", "name", descriptor->camelcase_name());
         printFieldType(printer, descriptor);
-        printer.PrintRaw(" = ");
-        printDefaultValue(printer, descriptor);
+        if (isNullable)
+            printer.PrintRaw("?");
+        if (assignDefaultValue)
+            printDefaultValue(printer, descriptor, isNullable);
         printer.Print(",\n");
     }
 
     static void printFieldType(Printer &printer, const FieldDescriptor *descriptor) {
         if (descriptor->is_repeated()) {
-            if (descriptor->is_map())
-                printMapType(printer, descriptor);
-            else
-                printListType(printer, descriptor);
+            descriptor->is_map() ? printMapType(printer, descriptor) : printListType(printer, descriptor);
         } else {
             printRawType(printer, descriptor);
         }
@@ -400,10 +408,12 @@ private:
             case FieldDescriptor::Type::TYPE_BYTES:
                 return "ByteArray";
             case FieldDescriptor::Type::TYPE_ENUM:
-                return descriptor->enum_type()->name();
-            default:
-                throw KtsException("Field type " + std::to_string(descriptor->type()) + "is not supported");
+                return descriptor->enum_type()->full_name();
+            case FieldDescriptor::Type::TYPE_GROUP:
+                throw KtsException(std::format("Field type {} is not supported",
+                                               FieldDescriptor::TypeName(descriptor->type())));
         }
+        throw KtsException(std::format("Unexpected field type {}", FieldDescriptor::TypeName(descriptor->type())));
     }
 
     static void printTypeAnnotation(Printer &printer, const FieldDescriptor *descriptor) {
@@ -425,67 +435,73 @@ private:
             case FieldDescriptor::Type::TYPE_SFIXED32:
             case FieldDescriptor::Type::TYPE_SFIXED64:
                 throw KtsException("Number types uintXX and sfixedXX are not supported by kotlinx-serialization.");
-            default: {
+            default:
+                break;
+        }
+    }
+
+    static void printDefaultValue(Printer &printer, const FieldDescriptor *descriptor, const bool isNullable) {
+        printer.PrintRaw(" = ");
+        if (isNullable) {
+            printer.PrintRaw("null");
+        } else {
+            if (descriptor->is_repeated()) {
+                printer.PrintRaw("empty");
+                printer.PrintRaw(descriptor->is_map() ? "Map" : "List");
+                printer.PrintRaw("()");
+                return;
+            }
+            switch (descriptor->type()) {
+                case FieldDescriptor::Type::TYPE_DOUBLE:
+                    printer.PrintRaw("0.0");
+                    break;
+                case FieldDescriptor::Type::TYPE_FLOAT:
+                    printer.PrintRaw("0F");
+                    break;
+                case FieldDescriptor::Type::TYPE_INT64:
+                case FieldDescriptor::Type::TYPE_SFIXED64:
+                case FieldDescriptor::Type::TYPE_SINT64:
+                    printer.PrintRaw("0L");
+                    break;
+                case FieldDescriptor::Type::TYPE_UINT64:
+                case FieldDescriptor::Type::TYPE_FIXED64:
+                    printer.PrintRaw("0UL");
+                    break;
+                case FieldDescriptor::Type::TYPE_INT32:
+                case FieldDescriptor::Type::TYPE_SFIXED32:
+                case FieldDescriptor::Type::TYPE_SINT32:
+                    printer.PrintRaw("0");
+                    break;
+                case FieldDescriptor::Type::TYPE_UINT32:
+                case FieldDescriptor::Type::TYPE_FIXED32:
+                    printer.PrintRaw("0U");
+                    break;
+                case FieldDescriptor::Type::TYPE_BOOL:
+                    printer.PrintRaw("false");
+                    break;
+                case FieldDescriptor::Type::TYPE_STRING:
+                    printer.PrintRaw("\"\"");
+                    break;
+                case FieldDescriptor::Type::TYPE_MESSAGE:
+                    printer.PrintRaw(descriptor->message_type()->full_name());
+                    printer.PrintRaw("()");
+                    break;
+                case FieldDescriptor::Type::TYPE_BYTES:
+                    printer.PrintRaw("ByteArray(0)");
+                    break;
+                case FieldDescriptor::Type::TYPE_ENUM:
+                    printer.PrintRaw(descriptor->enum_type()->full_name());
+                    printer.PrintRaw(".");
+                    printer.PrintRaw(descriptor->default_value_enum()->name());
+                    break;
+                case FieldDescriptor::Type::TYPE_GROUP:
+                    break;
             }
         }
     }
 
-    static void printDefaultValue(Printer &printer, const FieldDescriptor *descriptor) {
-        if (descriptor->is_repeated()) {
-            printer.PrintRaw("empty");
-            printer.PrintRaw(descriptor->is_map() ? "Map" : "List");
-            printer.PrintRaw("()");
-            return;
-        }
-        switch (descriptor->type()) {
-            case FieldDescriptor::Type::TYPE_DOUBLE:
-                printer.PrintRaw("0.0");
-                break;
-            case FieldDescriptor::Type::TYPE_FLOAT:
-                printer.PrintRaw("0F");
-                break;
-            case FieldDescriptor::Type::TYPE_INT64:
-            case FieldDescriptor::Type::TYPE_SFIXED64:
-            case FieldDescriptor::Type::TYPE_SINT64:
-                printer.PrintRaw("0L");
-                break;
-            case FieldDescriptor::Type::TYPE_UINT64:
-            case FieldDescriptor::Type::TYPE_FIXED64:
-                printer.PrintRaw("0UL");
-                break;
-            case FieldDescriptor::Type::TYPE_INT32:
-            case FieldDescriptor::Type::TYPE_SFIXED32:
-            case FieldDescriptor::Type::TYPE_SINT32:
-                printer.PrintRaw("0");
-                break;
-            case FieldDescriptor::Type::TYPE_UINT32:
-            case FieldDescriptor::Type::TYPE_FIXED32:
-                printer.PrintRaw("0U");
-                break;
-            case FieldDescriptor::Type::TYPE_BOOL:
-                printer.PrintRaw("false");
-                break;
-            case FieldDescriptor::Type::TYPE_STRING:
-                printer.PrintRaw("\"\"");
-                break;
-            case FieldDescriptor::Type::TYPE_MESSAGE:
-                printer.PrintRaw(descriptor->message_type()->full_name());
-                printer.PrintRaw("()");
-                break;
-            case FieldDescriptor::Type::TYPE_BYTES:
-                printer.PrintRaw("ByteArray(0)");
-                break;
-            case FieldDescriptor::Type::TYPE_ENUM:
-                printer.PrintRaw(descriptor->enum_type()->name());
-                printer.PrintRaw(".entries.first()");
-                break;
-            case FieldDescriptor::Type::TYPE_GROUP:
-                break;
-        }
-    }
-
     static std::string getOneOfName(const std::string_view &value) {
-        return "I" + toPascalCase(value);
+        return "OneOf" + toPascalCase(value);
     }
 
     static std::string toCamelCase(const std::string_view &value) {

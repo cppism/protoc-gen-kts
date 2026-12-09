@@ -1,0 +1,22 @@
+edition = "2026";
+package kts.scalar;
+
+message MessageOptions {
+  option deprecated = true;
+  int32 value = 1;
+}
+
+enum EnumOptions {
+  option deprecated = true;
+  DEFAULT_ENUM_VALUE = 0;
+  CUSTOM_ENUM_VALUE = 1 [deprecated = true];
+}
+
+message FieldsOptions {
+  int32 some_field = 1;
+  int32 deprecated_field = 2 [deprecated = true];
+  oneof value {
+    int32 first_case = 3;
+    int32 deprecated_case = 4 [deprecated = true];
+  }
+}

@@ -15,7 +15,7 @@ project(
 string(TOLOWER ${CMAKE_SYSTEM_NAME} PLATFORM)
 string(APPEND PLATFORM "-${CMAKE_SYSTEM_PROCESSOR}")
 
-find_package(Protobuf ${PROTOBUF_VERSION} CONFIG REQUIRED)
+find_package(Protobuf ${PROTOBUF_VERSION} EXACT CONFIG REQUIRED)
 
 add_executable(${PROJECT_NAME} src/Main.cc)
 set_target_properties(${PROJECT_NAME} PROPERTIES

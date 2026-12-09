@@ -1,3 +1,4 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package kts.complex
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.*
@@ -9,25 +10,25 @@ import kotlinx.serialization.protobuf.*
   VALUE_TWO(2),
 }
 @Serializable data class Collections(
-  @ProtoNumber(1) @ProtoType(ProtoIntegerType.DEFAULT) val repeatedField: List<Int> = emptyList(),
-  @ProtoNumber(2) val mapField: Map<Int, String> = emptyMap(),
+  @ProtoNumber(1) @ProtoType(ProtoIntegerType.DEFAULT) val repeatedField: List<Int>? = null,
+  @ProtoNumber(2) val mapField: Map<Int, String>? = null,
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
     if (javaClass != other?.javaClass) return false
     other as Collections
-    return repeatedField.equals(other.repeatedField) &&
-      mapField.equals(other.mapField)
+    return repeatedField?.equals(other.repeatedField) ?: (other.repeatedField === null) &&
+      mapField?.equals(other.mapField) ?: (other.mapField === null)
   }
   override fun hashCode(): Int {
-    var result = repeatedField.hashCode()
-    result = 31 * result + mapField.hashCode()
-    return result
+    var hashCode = (repeatedField?.hashCode() ?: 0)
+    hashCode = 31 * hashCode + (mapField?.hashCode() ?: 0)
+    return hashCode
   }
 }
 @Serializable data class Message(
-  @ProtoNumber(1) val nested: kts.complex.Message.NestedMessage = kts.complex.Message.NestedMessage(),
-  @ProtoOneOf val message: IMessage? = null,
+  @ProtoNumber(1) val nested: kts.complex.Message.NestedMessage? = null,
+  @ProtoOneOf val message: OneOfMessage? = null,
 ) {
   @Serializable class NestedMessage(
   ) {
@@ -41,24 +42,24 @@ import kotlinx.serialization.protobuf.*
       return 0
     }
   }
-  @Serializable sealed interface IMessage {
-    @Serializable data class PlainText (
-      @ProtoNumber(2) val value: String = "",
-    ) : IMessage
-    @Serializable data class Encoded (
-      @ProtoNumber(3) val value: ByteArray = ByteArray(0),
-    ) : IMessage
+  @Serializable sealed interface OneOfMessage {
+    @Serializable data class PlainText(
+      @ProtoNumber(2) val plainText: String,
+    ) : OneOfMessage
+    @Serializable data class Encoded(
+      @ProtoNumber(3) val encoded: ByteArray,
+    ) : OneOfMessage
   }
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
     if (javaClass != other?.javaClass) return false
     other as Message
-    return nested.equals(other.nested) &&
+    return nested?.equals(other.nested) ?: (other.nested === null) &&
       message?.equals(other.message) ?: (other.message === null)
   }
   override fun hashCode(): Int {
-    var result = nested.hashCode()
-    result = 31 * result + (message?.hashCode() ?: 0)
-    return result
+    var hashCode = (nested?.hashCode() ?: 0)
+    hashCode = 31 * hashCode + (message?.hashCode() ?: 0)
+    return hashCode
   }
 }

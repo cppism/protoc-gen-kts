@@ -1,4 +1,4 @@
-edition = "2024";
+edition = "2026";
 package kts.complex;
 
 enum Enumeration {
